@@ -34,9 +34,16 @@ export class Task {
   @Column({ name: 'user_id' })
   userId: string;
 
-  @ManyToOne(() => User, (user) => user.tasks)
+  @ManyToOne('User', (user: any) => user.tasks)
   @JoinColumn({ name: 'user_id' })
-  user: User;
+  user: any;
+
+  @ManyToOne('User', { nullable: true })
+  @JoinColumn({ name: 'assignee_id' })
+  assignee?: any;
+
+  @Column({ nullable: true })
+  assigneeId?: string;
 
   @CreateDateColumn({ name: 'created_at' })
   createdAt: Date;

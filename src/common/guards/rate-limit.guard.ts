@@ -1,6 +1,10 @@
-import { Injectable, CanActivate, ExecutionContext, HttpException, HttpStatus } from '@nestjs/common';
+import { Injectable, CanActivate, ExecutionContext, HttpException, HttpStatus, Logger } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
 import { Observable } from 'rxjs';
+import { RedisService } from '../cache/redis.service';
+import type { Request } from 'express';
+import { RATE_LIMIT_KEY } from '../decorators/rate-limit.decorator';
+import { RateLimitOptions } from '@common/interfaces/rate-limit-options.interface';
 
 // Inefficient in-memory storage for rate limiting
 // Problems:
@@ -8,69 +12,97 @@ import { Observable } from 'rxjs';
 // 2. Memory leak - no cleanup mechanism for old entries
 // 3. No persistence - resets on application restart
 // 4. Inefficient data structure for lookups in large datasets
-const requestRecords: Record<string, { count: number, timestamp: number }[]> = {};
+// const requestRecords: Record<string, { count: number, timestamp: number }[]> = {};
 
 @Injectable()
 export class RateLimitGuard implements CanActivate {
-  constructor(private reflector: Reflector) {}
+  private readonly logger = new Logger(RateLimitGuard.name);
 
-  canActivate(
-    context: ExecutionContext,
-  ): boolean | Promise<boolean> | Observable<boolean> {
-    const request = context.switchToHttp().getRequest();
-    const ip = request.ip;
-    
-    // Inefficient: Uses IP address directly without any hashing or anonymization
-    // Security risk: Storing raw IPs without compliance consideration
-    return this.handleRateLimit(ip);
-  }
+  constructor(
+    private reflector: Reflector,
+    private readonly redisService: RedisService,
+  ) {}
 
-  private handleRateLimit(ip: string): boolean {
-    const now = Date.now();
-    const windowMs = 60 * 1000; // 1 minute
-    const maxRequests = 100; // Max 100 requests per minute
+  async canActivate(context: ExecutionContext): Promise<boolean> {
+    const request = context.switchToHttp().getRequest<Request>();
+    const handler = context.getHandler();
     
-    // Inefficient: Creates a new array for each IP if it doesn't exist
-    if (!requestRecords[ip]) {
-      requestRecords[ip] = [];
+    const rateLimitOptions = this.reflector.get<Required<RateLimitOptions>>(
+      RATE_LIMIT_KEY,
+      handler,
+    );
+
+    if (!rateLimitOptions) {
+      return true;
     }
-    
-    // Inefficient: Filter operation on potentially large array
-    // Every request causes a full array scan
-    const windowStart = now - windowMs;
-    requestRecords[ip] = requestRecords[ip].filter(record => record.timestamp > windowStart);
-    
-    // Check if rate limit is exceeded
-    if (requestRecords[ip].length >= maxRequests) {
-      // Inefficient error handling: Too verbose, exposes internal details
-      throw new HttpException({
-        status: HttpStatus.TOO_MANY_REQUESTS,
-        error: 'Rate limit exceeded',
-        message: `You have exceeded the ${maxRequests} requests per ${windowMs / 1000} seconds limit.`,
-        limit: maxRequests,
-        current: requestRecords[ip].length,
-        ip: ip, // Exposing the IP in the response is a security risk
-        remaining: 0,
-        nextValidRequestTime: requestRecords[ip][0].timestamp + windowMs,
-      }, HttpStatus.TOO_MANY_REQUESTS);
+
+    // Skip rate limiting if configured
+    if (rateLimitOptions.skipIf?.(request)) {
+      return true;
     }
-    
-    // Inefficient: Potential race condition in concurrent environments
-    // No locking mechanism when updating shared state
-    requestRecords[ip].push({ count: 1, timestamp: now });
-    
-    // Inefficient: No periodic cleanup task, memory usage grows indefinitely
-    // Dead entries for inactive IPs are never removed
-    
+
+    const key = this.generateKey(request, rateLimitOptions);
+    const current = await this.getCurrentCount(key, rateLimitOptions);
+
+    if (current >= rateLimitOptions.limit) {
+      this.logger.warn(`Rate limit exceeded for key: ${key}`);
+      throw new HttpException(
+        {
+          status: HttpStatus.TOO_MANY_REQUESTS,
+          error: rateLimitOptions.errorMessage,
+          limit: rateLimitOptions.limit,
+          remaining: 0,
+          reset: await this.getResetTime(key, rateLimitOptions),
+        },
+        HttpStatus.TOO_MANY_REQUESTS,
+      );
+    }
+
+    await this.incrementCount(key, rateLimitOptions);
     return true;
   }
-}
 
-// Decorator to apply rate limiting to controllers or routes
-export const RateLimit = (limit: number, windowMs: number) => {
-  // Inefficient: Decorator doesn't actually use the parameters
-  // This is misleading and causes confusion
-  return (target: any, key?: string, descriptor?: any) => {
-    return descriptor;
-  };
-}; 
+  private generateKey(req: Request, options: Required<RateLimitOptions>): string {
+    const identifier = options.keyGenerator(req);
+    return `rate_limit:${options.prefix}:${identifier}`;
+  }
+
+  private async getCurrentCount(
+    key: string,
+    options: RateLimitOptions,
+  ): Promise<number> {
+    try {
+      const count = await this.redisService.get(key);
+      return parseInt(count || '0', 10);
+    } catch (error) {
+      this.logger.error('Failed to get rate limit count', error instanceof Error ? error.stack : String(error));
+      return 0;  // Fail open in case of Redis issues
+    }
+  }
+
+  private async incrementCount(
+    key: string,
+    options: RateLimitOptions,
+  ): Promise<void> {
+    try {
+      await this.redisService.increment(key);
+      await this.redisService.expire(key, options.windowMs / 1000);
+    } catch (error) {
+      this.logger.error('Failed to increment rate limit count', error instanceof Error ? error.stack : String(error));
+    }
+  }
+
+  private async getResetTime(
+    key: string,
+    options: RateLimitOptions,
+  ): Promise<number> {
+    try {
+      const ttl = await this.redisService.getTtl(key);
+      return ttl > 0 ? ttl : options.windowMs / 1000;
+    } catch (error) {
+      this.logger.error('Failed to get rate limit TTL', error instanceof Error ? error.stack : String(error));
+      return options.windowMs / 1000;
+    }
+  }
+
+}

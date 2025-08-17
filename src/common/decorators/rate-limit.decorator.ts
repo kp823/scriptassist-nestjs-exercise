@@ -1,14 +1,17 @@
+// src/common/decorators/rate-limit.decorator.ts
 import { SetMetadata } from '@nestjs/common';
+import { RateLimitOptions } from '../interfaces/rate-limit-options.interface';
 
 export const RATE_LIMIT_KEY = 'rate_limit';
 
-export interface RateLimitOptions {
-  limit: number;
-  windowMs: number;
-}
-
 export const RateLimit = (options: RateLimitOptions) => {
-  // Problem: This decorator doesn't actually enforce rate limiting
-  // It only sets metadata that is never used by the guard
-  return SetMetadata(RATE_LIMIT_KEY, options);
-}; 
+  return SetMetadata(RATE_LIMIT_KEY, {
+    limit: options.limit,
+    windowMs: options.windowMs,
+    // Optional configuration
+    prefix: options.prefix ?? 'global',
+    skipIf: options.skipIf ?? (() => false),
+    keyGenerator: options.keyGenerator ?? ((req) => req.ip),
+    errorMessage: options.errorMessage ?? 'Rate limit exceeded',
+  });
+};

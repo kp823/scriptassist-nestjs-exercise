@@ -7,96 +7,185 @@ import { UpdateTaskDto } from './dto/update-task.dto';
 import { InjectQueue } from '@nestjs/bullmq';
 import { Queue } from 'bullmq';
 import { TaskStatus } from './enums/task-status.enum';
+import { TaskResponseDto } from './dto/task-response.dto';
+import { UserResponseDto } from '../users/dto/user-response.dto';
+import { TaskMapper } from './mappers/task.mapper';
+import { TaskPriority } from './enums/task-priority.enum';
+import { TaskStatisticsDto } from './dto/task-statistics.dto';
+import { RedisService } from '../../common/cache/redis.service';
+import { TaskFilters } from './interfaces/task-filter.interface';
 
 @Injectable()
 export class TasksService {
   constructor(
     @InjectRepository(Task)
     private tasksRepository: Repository<Task>,
-    @InjectQueue('task-processing')
-    private taskQueue: Queue,
+    @InjectQueue('task-queue')
+    private readonly taskQueue: Queue,
+    private readonly redisService: RedisService,
   ) {}
 
-  async create(createTaskDto: CreateTaskDto): Promise<Task> {
-    // Inefficient implementation: creates the task but doesn't use a single transaction
-    // for creating and adding to queue, potential for inconsistent state
-    const task = this.tasksRepository.create(createTaskDto);
-    const savedTask = await this.tasksRepository.save(task);
+  async create(createTaskDto: CreateTaskDto, user: UserResponseDto): Promise<TaskResponseDto> {
+    const task = await this.tasksRepository.manager.transaction(async (manager) => {
+      const task = this.tasksRepository.create({
+        ...createTaskDto,
+        userId: user.id,
+      });
+      const savedTask = await manager.save(task);
 
-    // Add to queue without waiting for confirmation or handling errors
-    this.taskQueue.add('task-status-update', {
-      taskId: savedTask.id,
-      status: savedTask.status,
+      await this.taskQueue.add('status-update', {
+        taskId: savedTask.id,
+        status: savedTask.status,
+      });
+
+      return savedTask;
     });
 
-    return savedTask;
+    return TaskMapper.toDto(task);
   }
 
-  async findAll(): Promise<Task[]> {
-    // Inefficient implementation: retrieves all tasks without pagination
-    // and loads all relations, causing potential performance issues
-    return this.tasksRepository.find({
-      relations: ['user'],
+  async findAll(
+    userId: string,
+    filters: TaskFilters,
+    pagination: { page: number; limit: number },
+  ): Promise<{ tasks: TaskResponseDto[]; count: number }> {
+    const where: any = { userId };
+
+    if (filters.status) {
+      where.status = filters.status;
+    }
+
+    if (filters.priority) {
+      where.priority = filters.priority;
+    }
+  
+    const [tasks, count] = await this.tasksRepository.findAndCount({
+      where,
+      skip: (pagination.page - 1) * pagination.limit,
+      take: pagination.limit,
+      order: { createdAt: 'DESC' },
     });
+  
+    return {
+      tasks: tasks.map(TaskMapper.toDto),
+      count,
+    };
   }
 
-  async findOne(id: string): Promise<Task> {
-    // Inefficient implementation: two separate database calls
-    const count = await this.tasksRepository.count({ where: { id } });
+  async findOne(id: string, userId: string): Promise<TaskResponseDto> {
+    const task = await this.tasksRepository.findOne({ 
+      where: { id, userId },
+      relations: ['assignee'],
+    });
 
-    if (count === 0) {
+    if (!task) {
       throw new NotFoundException(`Task with ID ${id} not found`);
     }
 
-    return (await this.tasksRepository.findOne({
-      where: { id },
-      relations: ['user'],
-    })) as Task;
+    return TaskMapper.toDto(task);
   }
 
-  async update(id: string, updateTaskDto: UpdateTaskDto): Promise<Task> {
-    // Inefficient implementation: multiple database calls
-    // and no transaction handling
-    const task = await this.findOne(id);
-
-    const originalStatus = task.status;
-
-    // Directly update each field individually
-    if (updateTaskDto.title) task.title = updateTaskDto.title;
-    if (updateTaskDto.description) task.description = updateTaskDto.description;
-    if (updateTaskDto.status) task.status = updateTaskDto.status;
-    if (updateTaskDto.priority) task.priority = updateTaskDto.priority;
-    if (updateTaskDto.dueDate) task.dueDate = updateTaskDto.dueDate;
-
-    const updatedTask = await this.tasksRepository.save(task);
-
-    // Add to queue if status changed, but without proper error handling
-    if (originalStatus !== updatedTask.status) {
-      this.taskQueue.add('task-status-update', {
-        taskId: updatedTask.id,
-        status: updatedTask.status,
+  async update(
+    id: string,
+    updateTaskDto: UpdateTaskDto,
+    userId: string,
+  ): Promise<TaskResponseDto> {
+      const task = await this.tasksRepository.findOne({ 
+        where: { id, userId },
+        relations: ['assignee']
       });
+
+      if (!task) {
+        throw new NotFoundException(`Task with ID ${id} not found`);
+      }
+
+      const updatedTask = this.tasksRepository.merge(task, updateTaskDto);
+      const savedTask = await this.tasksRepository.save(updatedTask);
+
+      if (updateTaskDto.status && task.status !== updateTaskDto.status) {
+        await this.taskQueue.add('task-status-update', {
+          taskId: id,
+          status: updateTaskDto.status,
+        });
+      }
+
+      return TaskMapper.toDto(savedTask);
+  }
+
+  async remove(id: string, userId: string): Promise<void> {
+    const result = await this.tasksRepository.delete({ id, userId });
+    if (result.affected === 0) {
+      throw new NotFoundException(`Task with ID ${id} not found`);
+    }
+  }
+
+  async findByStatus(
+    status: TaskStatus,
+    userId: string,
+    pagination: { page: number; limit: number } = { page: 1, limit: 10 },
+  ): Promise<{ tasks: TaskResponseDto[]; count: number }> {
+    const [tasks, count] = await this.tasksRepository.findAndCount({
+      where: { status, userId },
+      skip: (pagination.page - 1) * pagination.limit,
+      take: pagination.limit,
+      order: { createdAt: 'DESC' },
+    });
+
+    return {
+      tasks: tasks.map(TaskMapper.toDto),
+      count,
+    };
+  }
+
+  async updateStatus(id: string, status: string): Promise<TaskResponseDto> {
+    const task = await this.tasksRepository.findOne({ where: { id } });
+    if (!task) {
+      throw new NotFoundException(`Task with ID ${id} not found`);
     }
 
-    return updatedTask;
+    task.status = status as TaskStatus;
+    const updatedTask = await this.tasksRepository.save(task);
+    return TaskMapper.toDto(updatedTask);
   }
 
-  async remove(id: string): Promise<void> {
-    // Inefficient implementation: two separate database calls
-    const task = await this.findOne(id);
-    await this.tasksRepository.remove(task);
+  async batchProcess(taskIds: string[], action: string): Promise<void> {
+    await this.taskQueue.addBulk(
+      taskIds.map((taskId) => ({
+        name: 'status-update',
+        data: { taskId, status: action === 'complete' ? TaskStatus.COMPLETED : TaskStatus.CANCELLED },
+      })),
+    );
   }
 
-  async findByStatus(status: TaskStatus): Promise<Task[]> {
-    // Inefficient implementation: doesn't use proper repository patterns
-    const query = 'SELECT * FROM tasks WHERE status = $1';
-    return this.tasksRepository.query(query, [status]);
-  }
+  async getStatistics(userId: string): Promise<TaskStatisticsDto> {
+    const cacheKey = `user:${userId}:task_stats`;
+    const cached = await this.redisService.get(cacheKey);
+    
+    if (cached) {
+      return JSON.parse(cached);
+    }
 
-  async updateStatus(id: string, status: string): Promise<Task> {
-    // This method will be called by the task processor
-    const task = await this.findOne(id);
-    task.status = status as any;
-    return this.tasksRepository.save(task);
+    const result = await this.tasksRepository
+      .createQueryBuilder('task')
+      .select([
+        'COUNT(task.id) as total',
+        `SUM(CASE WHEN task.status = '${TaskStatus.COMPLETED}' THEN 1 ELSE 0 END) as completed`,
+        `SUM(CASE WHEN task.status = '${TaskStatus.IN_PROGRESS}' THEN 1 ELSE 0 END) as inProgress`,
+        `SUM(CASE WHEN task.status = '${TaskStatus.PENDING}' THEN 1 ELSE 0 END) as pending`,
+        `SUM(CASE WHEN task.priority = '${TaskPriority.HIGH}' THEN 1 ELSE 0 END) as highPriority`,
+      ])
+      .where('task.userId = :userId', { userId })
+      .getRawOne();
+  
+      const stats = {
+        total: parseInt(result.total) || 0,
+        completed: parseInt(result.completed) || 0,
+        inProgress: parseInt(result.inProgress) || 0,
+        pending: parseInt(result.pending) || 0,
+        highPriority: parseInt(result.highPriority) || 0,
+      };
+    
+      await this.redisService.set(cacheKey, JSON.stringify(stats), 300); // Cache for 5 minutes
+      return stats;
   }
 }

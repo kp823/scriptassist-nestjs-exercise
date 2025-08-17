@@ -10,6 +10,7 @@ import { TaskStatus } from '../../modules/tasks/enums/task-status.enum';
 @Injectable()
 export class OverdueTasksService {
   private readonly logger = new Logger(OverdueTasksService.name);
+  private readonly BATCH_SIZE = 100;
 
   constructor(
     @InjectQueue('task-processing')
@@ -23,26 +24,63 @@ export class OverdueTasksService {
   @Cron(CronExpression.EVERY_HOUR)
   async checkOverdueTasks() {
     this.logger.debug('Checking for overdue tasks...');
-    
-    // TODO: Implement overdue tasks checking logic
-    // 1. Find all tasks that are overdue (due date is in the past)
-    // 2. Add them to the task processing queue
-    // 3. Log the number of overdue tasks found
-    
-    // Example implementation (incomplete - to be implemented by candidates)
     const now = new Date();
-    const overdueTasks = await this.tasksRepository.find({
-      where: {
-        dueDate: LessThan(now),
-        status: TaskStatus.PENDING,
-      },
-    });
-    
-    this.logger.log(`Found ${overdueTasks.length} overdue tasks`);
-    
-    // Add tasks to the queue to be processed
-    // TODO: Implement adding tasks to the queue
-    
-    this.logger.debug('Overdue tasks check completed');
+
+    try {
+      // Get count first for logging
+      const overdueCount = await this.tasksRepository.count({
+        where: {
+          dueDate: LessThan(now),
+          status: TaskStatus.PENDING,
+        },
+      });
+
+      if (overdueCount === 0) {
+        this.logger.debug('No overdue tasks found');
+        return;
+      }
+
+      this.logger.log(`Found ${overdueCount} overdue tasks. Processing...`);
+
+      // Process in batches to avoid memory issues
+      for (let i = 0; i < overdueCount; i += this.BATCH_SIZE) {
+        const overdueTasks = await this.tasksRepository.find({
+          where: {
+            dueDate: LessThan(now),
+            status: TaskStatus.PENDING,
+          },
+          take: this.BATCH_SIZE,
+          skip: i,
+        });
+
+        // Add batch to queue
+        await this.taskQueue.addBulk(
+          overdueTasks.map(task => ({
+            name: 'overdue-task',
+            data: { 
+              taskId: task.id,
+              dueDate: task.dueDate,
+            },
+            opts: {
+              attempts: 3,
+              backoff: {
+                type: 'exponential',
+                delay: 1000,
+              },
+            },
+          }))
+        );
+
+        this.logger.debug(`Processed batch ${i}-${i + overdueTasks.length}`);
+      }
+
+      this.logger.log(`Successfully queued ${overdueCount} overdue tasks`);
+    } catch (error) {
+      this.logger.error(
+        'Failed to process overdue tasks',
+        error instanceof Error ? error.stack : error
+      );
+      // Consider adding alerting here
+    }
   }
 } 

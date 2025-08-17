@@ -38,6 +38,10 @@ export class UsersService {
     return this.usersRepository.findOne({ where: { email } });
   }
 
+  async findById(id: string): Promise<User | null> {
+    return this.usersRepository.findOne({ where: { id } });
+  }
+
   async update(id: string, updateUserDto: UpdateUserDto): Promise<User> {
     const user = await this.findOne(id);
     
@@ -53,4 +57,23 @@ export class UsersService {
     const user = await this.findOne(id);
     await this.usersRepository.remove(user);
   }
+
+  async validatePassword(userId: string, password: string): Promise<boolean> {
+    const user = await this.usersRepository.findOne({
+      where: { id: userId },
+      select: ['id', 'password'],
+    });
+  
+    if (!user) {
+      return false;
+    }
+  
+    try {
+      return await bcrypt.compare(password, user.password);
+    } catch (error) {
+      // Log error if needed
+      return false;
+    }
+  }
+
 } 
