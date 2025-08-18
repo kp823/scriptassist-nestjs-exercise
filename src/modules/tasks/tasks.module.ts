@@ -4,7 +4,6 @@ import { BullModule } from '@nestjs/bullmq';
 import { TasksService } from './tasks.service';
 import { TasksController } from './tasks.controller';
 import { Task } from './entities/task.entity';
-import { TaskProcessor } from './processors/task.processor';
 import { RedisModule } from '../../common/cache/redis.module';
 import { UsersModule } from '../users/users.module';
 import { LoggingInterceptor } from '@common/interceptors/logging.interceptor';
@@ -14,7 +13,7 @@ import { APP_INTERCEPTOR } from '@nestjs/core';
   imports: [
     TypeOrmModule.forFeature([Task]),
     BullModule.registerQueueAsync({
-      name: 'task-queue',
+      name: 'task-processing',
       useFactory: () => ({
         connection: {
           host: process.env.REDIS_HOST || 'localhost',
@@ -36,7 +35,7 @@ import { APP_INTERCEPTOR } from '@nestjs/core';
   controllers: [TasksController],
   providers: [
     TasksService, 
-    TaskProcessor,
+    // TaskProcessor,
     {
       provide: APP_INTERCEPTOR,
       useClass: LoggingInterceptor,

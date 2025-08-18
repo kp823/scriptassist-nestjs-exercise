@@ -22,7 +22,7 @@ export class TasksService {
   constructor(
     @InjectRepository(Task)
     private tasksRepository: Repository<Task>,
-    @InjectQueue('task-queue')
+    @InjectQueue('task-processing')
     private readonly taskQueue: Queue,
     private readonly redisService: RedisService,
   ) {}
@@ -35,7 +35,7 @@ export class TasksService {
       });
       const savedTask = await manager.save(task);
 
-      await this.taskQueue.add('status-update', {
+      await this.taskQueue.add('task-status-update', {
         taskId: savedTask.id,
         status: savedTask.status,
       });
@@ -87,7 +87,7 @@ export class TasksService {
   async findOne(id: string, userId: string): Promise<TaskResponseDto> {
     const task = await this.tasksRepository.findOne({ 
       where: { id, userId },
-      relations: ['assignee'],
+      relations: ['user'],
     });
 
     if (!task) {
@@ -104,7 +104,7 @@ export class TasksService {
   ): Promise<TaskResponseDto> {
       const task = await this.tasksRepository.findOne({ 
         where: { id, userId },
-        relations: ['assignee']
+        relations: ['user']
       });
 
       if (!task) {
@@ -163,7 +163,7 @@ export class TasksService {
   async batchProcess(batchTasksDto: BatchTasksDto): Promise<void> {
     await this.taskQueue.addBulk(
       batchTasksDto.taskIds.map((taskId) => ({
-        name: 'status-update',
+        name: 'task-status-update',
         data: { taskId, status: batchTasksDto.action === 'COMPLETED' ? TaskStatus.COMPLETED : TaskStatus.CANCELLED },
       })),
     );
