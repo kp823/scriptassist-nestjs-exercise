@@ -37,7 +37,7 @@ describe('TasksController (e2e)', () => {
         .set('Authorization', `Bearer ${authToken}`)
         .expect(200);
 
-      expect(Array.isArray(response.body.tasks)).toBe(true);
+      expect(Array.isArray(response.body.data)).toBe(true);
     });
   });
 
