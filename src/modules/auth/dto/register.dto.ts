@@ -21,6 +21,7 @@ export class RegisterDto {
   })
   password: string;
 
+  @ApiProperty({ example: 'test-device' })
   @IsString()
   @IsNotEmpty()
   deviceId: string;

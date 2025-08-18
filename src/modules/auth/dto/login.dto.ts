@@ -12,6 +12,7 @@ export class LoginDto {
   @IsNotEmpty()
   password: string;
 
+  @ApiProperty({ example: 'test-device' })
   @IsString()
   @IsNotEmpty()
   deviceId: string;
