@@ -18,9 +18,9 @@ export class RefreshToken {
   @Column({ default: false })
   isRevoked: boolean;
 
-  @ManyToOne('User', (user:any) => user.refreshTokens)
+  @ManyToOne(() => User, (user) => user.refreshTokens)
   @JoinColumn({ name: 'userId' })
-  user: any;
+  user: User;
 
   @Column()
   userId: string;

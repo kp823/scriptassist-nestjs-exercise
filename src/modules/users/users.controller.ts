@@ -23,8 +23,10 @@ export class UsersController {
   @UseGuards(JwtAuthGuard)
   @ApiBearerAuth()
   @Get()
-  findAll() {
-    return this.usersService.findAll();
+  @ApiOperation({ summary: 'Get users - admin sees all, regular users see only themselves' })
+  @ApiResponse({ status: 200, type: [UserResponseDto] })
+  async findAll(@CurrentUser() user: UserResponseDto) {
+    return this.usersService.findAll(user.id, user.role);
   }
 
   // NEW PROFILE ENDPOINTS

@@ -34,3 +34,17 @@ export class TaskResponseDto {
   @Expose()
   assigneeId?: string;
 } 
+
+
+export class PaginatedTasksResponseDto {
+  @ApiProperty({ type: [TaskResponseDto] })
+  data: TaskResponseDto[];
+
+  @ApiProperty()
+  meta: {
+    total: number;
+    page: number;
+    limit: number;
+    totalPages: number;
+  };
+}

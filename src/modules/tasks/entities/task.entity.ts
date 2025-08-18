@@ -38,12 +38,12 @@ export class Task {
   @JoinColumn({ name: 'user_id' })
   user: any;
 
-  @ManyToOne('User', { nullable: true })
-  @JoinColumn({ name: 'assignee_id' })
-  assignee?: any;
+  // @ManyToOne('User', { nullable: true })
+  // @JoinColumn({ name: 'assignee_id' })
+  // assignee?: any;
 
-  @Column({ nullable: true })
-  assigneeId?: string;
+  // @Column({ nullable: true })
+  // assigneeId?: string;
 
   @CreateDateColumn({ name: 'created_at' })
   createdAt: Date;

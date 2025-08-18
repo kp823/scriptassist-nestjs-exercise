@@ -7,13 +7,15 @@ import { UpdateTaskDto } from './dto/update-task.dto';
 import { InjectQueue } from '@nestjs/bullmq';
 import { Queue } from 'bullmq';
 import { TaskStatus } from './enums/task-status.enum';
-import { TaskResponseDto } from './dto/task-response.dto';
+import { PaginatedTasksResponseDto, TaskResponseDto } from './dto/task-response.dto';
 import { UserResponseDto } from '../users/dto/user-response.dto';
 import { TaskMapper } from './mappers/task.mapper';
 import { TaskPriority } from './enums/task-priority.enum';
 import { TaskStatisticsDto } from './dto/task-statistics.dto';
 import { RedisService } from '../../common/cache/redis.service';
 import { TaskFilters } from './interfaces/task-filter.interface';
+import { BatchTasksDto } from './dto/batch-task.dto';
+import { plainToInstance } from 'class-transformer';
 
 @Injectable()
 export class TasksService {
@@ -46,10 +48,15 @@ export class TasksService {
 
   async findAll(
     userId: string,
+    userRole: string,
     filters: TaskFilters,
     pagination: { page: number; limit: number },
-  ): Promise<{ tasks: TaskResponseDto[]; count: number }> {
-    const where: any = { userId };
+  ): Promise<PaginatedTasksResponseDto> {
+    const where: any = {};
+
+    if (userRole !== 'admin') {
+      where.userId = userId;
+    } 
 
     if (filters.status) {
       where.status = filters.status;
@@ -67,8 +74,13 @@ export class TasksService {
     });
   
     return {
-      tasks: tasks.map(TaskMapper.toDto),
-      count,
+      data: tasks.map(task => plainToInstance(TaskResponseDto, task)),
+      meta: {
+        total: count,
+        page: pagination.page,
+        limit: pagination.limit,
+        totalPages: Math.ceil(count / pagination.limit),
+      }
     };
   }
 
@@ -148,11 +160,11 @@ export class TasksService {
     return TaskMapper.toDto(updatedTask);
   }
 
-  async batchProcess(taskIds: string[], action: string): Promise<void> {
+  async batchProcess(batchTasksDto: BatchTasksDto): Promise<void> {
     await this.taskQueue.addBulk(
-      taskIds.map((taskId) => ({
+      batchTasksDto.taskIds.map((taskId) => ({
         name: 'status-update',
-        data: { taskId, status: action === 'complete' ? TaskStatus.COMPLETED : TaskStatus.CANCELLED },
+        data: { taskId, status: batchTasksDto.action === 'COMPLETED' ? TaskStatus.COMPLETED : TaskStatus.CANCELLED },
       })),
     );
   }

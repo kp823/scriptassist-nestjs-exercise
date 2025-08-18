@@ -2,6 +2,8 @@ import { Processor, WorkerHost } from '@nestjs/bullmq';
 import { Job } from 'bullmq';
 import { Injectable } from '@nestjs/common';
 import { TasksService } from '../tasks.service';
+import { BatchTasksDto } from '../dto/batch-task.dto';
+import { TaskStatus } from '../enums/task-status.enum';
 
 @Processor('task-queue')
 @Injectable()
@@ -32,6 +34,10 @@ export class TaskProcessor extends WorkerHost {
 
   private async handleBatchProcess(job: Job<{ taskIds: string[]; action: string }>) {
     const { taskIds, action } = job.data;
-    return this.tasksService.batchProcess(taskIds, action);
+    const batchTasksDto: BatchTasksDto = {
+      taskIds,
+      action: action as TaskStatus // Cast to TaskStatus if needed
+    };
+    return this.tasksService.batchProcess(batchTasksDto);
   }
 }

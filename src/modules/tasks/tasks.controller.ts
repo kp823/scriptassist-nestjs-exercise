@@ -13,10 +13,11 @@ import { RateLimit } from '../../common/decorators/rate-limit.decorator';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import { UserResponseDto } from '../users/dto/user-response.dto';
-import { TaskResponseDto } from './dto/task-response.dto';
+import { PaginatedTasksResponseDto, TaskResponseDto } from './dto/task-response.dto';
 import { TaskStatisticsDto } from './dto/task-statistics.dto';
 import { PaginationDto } from '../../common/dto/pagination.dto';
 import { HttpExceptionFilter } from '@common/filters/http-exception.filter';
+import { BatchTasksDto } from './dto/batch-task.dto';
 
 // This guard needs to be implemented or imported from the correct location
 // We're intentionally leaving it as a non-working placeholder
@@ -49,7 +50,7 @@ export class TasksController {
   @ApiOperation({ summary: 'Get all tasks with pagination' })
   @ApiQuery({ name: 'status', enum: TaskStatus, required: false })
   @ApiQuery({ name: 'priority', required: false })
-  @ApiResponse({ status: 200, type: [TaskResponseDto] })
+  @ApiResponse({ status: 200, type: [PaginatedTasksResponseDto] })
   async findAll(
     @CurrentUser() user: UserResponseDto,
     @Query() pagination: PaginationDto,
@@ -58,6 +59,7 @@ export class TasksController {
   ) {
     return this.tasksService.findAll(
       user.id,
+      user.role,
       { status, priority },
       { page: pagination.page ?? 1, limit: pagination.limit ?? 10 },
     );
@@ -116,10 +118,10 @@ export class TasksController {
   }
 
   @Delete(':id')
-  @RateLimit({ limit: 15, windowMs: 60_000 }) // 15 requests per minute
+  @RateLimit({ limit: 20, windowMs: 60_000 }) // 15 requests per minute
   @ApiOperation({ summary: 'Delete a task' })
   @ApiResponse({ 
-    status: 204, 
+    status: 200, 
     description: 'Task deleted successfully' 
   })
   @ApiResponse({ 
@@ -129,9 +131,10 @@ export class TasksController {
   async remove(
     @Param('id') id: string,
     @CurrentUser() user: UserResponseDto,
-  ): Promise<void> {
+  ): Promise<{ message: string }> {
     try {
       await this.tasksService.remove(id, user.id);
+      return { message: 'Task deleted successfully' };
     } catch (error) {
       if (error instanceof NotFoundException) {
         throw new NotFoundException(`Task with ID ${id} not found`);
@@ -141,14 +144,14 @@ export class TasksController {
   }
   
   @Post('batch')
-  @RateLimit({ limit: 5, windowMs: 60_000 }) // 5 requests per minute
+  @RateLimit({ limit: 50, windowMs: 60_000 }) // 5 requests per minute
   @ApiOperation({ summary: 'Batch process tasks' })
   @ApiResponse({ status: 202 })
   async batchProcess(
-    @Body() body: { taskIds: string[]; action: string },
+    @Body() batchTasksDto : BatchTasksDto,
     @CurrentUser() user: UserResponseDto,
   ) {
-    await this.tasksService.batchProcess(body.taskIds, body.action);
+    await this.tasksService.batchProcess(batchTasksDto);
     return { message: 'Batch processing started' };
   }
 } 
